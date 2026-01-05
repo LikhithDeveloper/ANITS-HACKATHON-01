@@ -1,9 +1,6 @@
-const { GoogleGenerativeAI } = require("@google/generative-ai");
 const { parseResume } = require("../utils/resumeParser");
 const fs = require('fs');
-
-// Initialize Gemini
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+dotenv.config();
 
 const analyzeResume = async (req, res) => {
   try {
@@ -17,9 +14,7 @@ const analyzeResume = async (req, res) => {
     // 1. Parse Resume Text
     const resumeText = await parseResume(resumePath);
 
-    // 2. Prepare AI Prompt
-    const model = genAI.getGenerativeModel({ model: "gemini-pro" });
-    
+    // 2. Prepare Prompt
     const prompt = `
       Act as an expert Technical Recruiter and Career Coach. 
       Compare the following Candidate Resume against the Job Description (JD).
@@ -67,27 +62,59 @@ const analyzeResume = async (req, res) => {
       }
     `;
 
-    // 3. Generate Analysis
-    const result = await model.generateContent(prompt);
-    const response = await result.response;
-    const text = response.text();
-    
-    // Clean up JSON string if it contains markdown formatting
-    const cleanedText = text.replace(/```json/g, '').replace(/```/g, '').trim();
-    const analysisData = JSON.parse(cleanedText);
+    // 3. Call Gemini API via fetch
+    const API_KEY = process.env.GEMINI_API_KEY;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${API_KEY}`;
 
-    // Clean up uploaded file
+    const response = await fetch(url, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+            contents: [{
+                parts: [{ text: prompt }]
+            }]
+        })
+    });
+
+    const data = await response.json();
+
+    // Handle API Errors
+    if (!response.ok) {
+        console.error("Gemini API Error:", data);
+        const errorMessage = data.error?.message || "Unknown API Error";
+        throw new Error(`Gemini API Failed: ${errorMessage}`);
+    }
+
+    // Extract Text
+    let aiText = "";
+    if (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) {
+        aiText = data.candidates[0].content.parts[0].text;
+    } else {
+        throw new Error("Invalid response structure from Gemini API");
+    }
+
+    // Clean up JSON string
+    const cleanedText = aiText.replace(/```json/g, '').replace(/```/g, '').trim();
+    
+    let analysisData;
+    try {
+        analysisData = JSON.parse(cleanedText);
+    } catch (parseError) {
+        console.error("JSON Parse Error:", parseError);
+        console.log("Raw Text:", aiText);
+        return res.status(500).json({ message: "AI response was not valid JSON." });
+    }
+
+    // Clean up file
     fs.unlinkSync(resumePath);
 
     res.json({ success: true, analysis: analysisData });
 
   } catch (error) {
     console.error("Screening Error:", error);
-    // Determine if it's an API Key error
-    if (error.message.includes("API key")) {
-        return res.status(500).json({ message: "Gemini API Key missing or invalid." });
-    }
-    res.status(500).json({ message: "Failed to analyze resume.", error: error.message });
+    res.status(500).json({ message: error.message || "Failed to analyze resume." });
   }
 };
 
